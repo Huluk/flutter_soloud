@@ -60,11 +60,13 @@ void main(List<String> args) async {
     final noXiph = parseBool(input.userDefines['no_xiph_libs']) ?? false;
     // Latency race repro fork: `race_repro` (default true) compiles the
     // repro code (SOLOUD_RACE_REPRO), `race_repro_sleep_ms` (default 500, 0
-    // for the upstream window) widens the race window.
+    // for the upstream window) widens the race window, `asan: true` builds
+    // with AddressSanitizer.
     final raceRepro = parseBool(input.userDefines['race_repro']) ?? true;
     final raceReproSleepMs =
         int.tryParse('${input.userDefines['race_repro_sleep_ms'] ?? 500}') ??
         500;
+    final asan = parseBool(input.userDefines['asan']) ?? false;
 
     final bool useSystemLibs;
     final bool forceBuildLibs;
@@ -326,6 +328,7 @@ void main(List<String> args) async {
         if (arch == Architecture.x64) ...['-msse2', '-msse3'],
       ],
       if (isApple && arch == Architecture.x64) '-msse4.1',
+      if (asan) ...['-fsanitize=address', '-fno-omit-frame-pointer'],
     ];
 
     final includes = [
