@@ -58,6 +58,13 @@ void main(List<String> args) async {
     }
 
     final noXiph = parseBool(input.userDefines['no_xiph_libs']) ?? false;
+    // Latency race repro fork: `race_repro` (default true) compiles the
+    // repro code (SOLOUD_RACE_REPRO), `race_repro_sleep_ms` (default 500, 0
+    // for the upstream window) widens the race window.
+    final raceRepro = parseBool(input.userDefines['race_repro']) ?? true;
+    final raceReproSleepMs =
+        int.tryParse('${input.userDefines['race_repro_sleep_ms'] ?? 500}') ??
+        500;
 
     final bool useSystemLibs;
     final bool forceBuildLibs;
@@ -262,6 +269,10 @@ void main(List<String> args) async {
         '_CRT_SECURE_NO_WARNINGS': null,
       },
       if (noXiph) 'NO_XIPH_LIBS': null,
+      if (raceRepro) ...{
+        'SOLOUD_RACE_REPRO': null,
+        'SOLOUD_RACE_REPRO_SLEEP_MS': '$raceReproSleepMs',
+      },
       if (enableVst3) 'SOLOUD_ENABLE_VST3': null,
       if (vst3HelperPath != null)
         'SOLOUD_VST3_HELPER_PATH': '"$vst3HelperPath"',

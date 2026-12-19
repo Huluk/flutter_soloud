@@ -537,6 +537,11 @@ namespace SoLoud
         // was opened.
         if (result == MA_AAUDIO_OK)
             gOpenDeviceStreams.push_back(*ppStream);
+#if defined(SOLOUD_RACE_REPRO)
+        soloud_platform_log("race repro: opened device stream %p (result %d)\n",
+                            result == MA_AAUDIO_OK ? *ppStream : nullptr,
+                            (int)result);
+#endif
         return result;
     }
 
@@ -617,6 +622,62 @@ namespace SoLoud
         std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
     }
 
+#if defined(SOLOUD_RACE_REPRO)
+    // Test-only, never upstream: widens the race between
+    // miniaudio_getHardwareOutputLatency() and miniaudio's AAudio reroute
+    // job. The job (ma_device_reinit__aaudio) closes gDevice's playback
+    // stream through closeAAudioStream() and only then clears
+    // gDevice.aaudio.pStreamPlayback, while the device state stays started.
+    // Sleeping after the close keeps the closed stream's pointer in gDevice
+    // for kRaceReproCloseSleepMs, so a latency read made meanwhile passes it
+    // to AAudio after it was freed.
+#if !defined(SOLOUD_RACE_REPRO_SLEEP_MS)
+#define SOLOUD_RACE_REPRO_SLEEP_MS 500
+#endif
+    // 0 leaves the window as it is upstream; the counting and the exports
+    // below stay.
+    constexpr int kRaceReproCloseSleepMs = SOLOUD_RACE_REPRO_SLEEP_MS;
+    static std::atomic<ma_AAudioStream *> gRaceReproClosedStream{nullptr};
+    static std::atomic<unsigned int> gRaceReproHits{0};
+
+    static void raceReproCheckStream(void *pStream)
+    {
+        if (pStream == nullptr || pStream != gRaceReproClosedStream.load())
+            return;
+        const unsigned int hits = gRaceReproHits.fetch_add(1) + 1;
+        if (hits == 1 || hits % 100 == 0)
+            soloud_platform_log("race repro: getHardwareOutputLatency() passes "
+                                "closed AAudio stream %p to AAudio (hit %u)\n",
+                                pStream, hits);
+    }
+
+    /// For the example's "Latency race" screen: the hits counted so far.
+    extern "C" __attribute__((visibility("default"))) unsigned int
+    soloud_raceReproHits()
+    {
+        return gRaceReproHits.load();
+    }
+
+    /// Reports AAUDIO_ERROR_DISCONNECTED for the playback stream the way
+    /// AAudio does, through the error callback this file registers, so
+    /// miniaudio queues the same reroute a real disconnect would. Returns 0,
+    /// or -1 when there is no AAudio playback stream.
+    extern "C" __attribute__((visibility("default"))) int
+    soloud_raceReproSimulateDisconnect()
+    {
+        constexpr ma_aaudio_result_t kAAudioErrorDisconnected = -899;
+        if (!gDeviceInitialized.load(std::memory_order_acquire) ||
+            context.backend != ma_backend_aaudio)
+            return -1;
+        ma_AAudioStream *pStream =
+            (ma_AAudioStream *)gDevice.aaudio.pStreamPlayback;
+        if (pStream == nullptr)
+            return -1;
+        gateAAudioStreamError(pStream, &gDevice, kAAudioErrorDisconnected);
+        return 0;
+    }
+#endif
+
     static ma_aaudio_result_t closeAAudioStream(ma_AAudioStream *pStream)
     {
         bool deviceStream;
@@ -633,7 +694,25 @@ namespace SoLoud
         // stopped and waited out queues no reroute.
         if (deviceStream || ma_android_sdk_version() <= 30)
             stopAndWaitBeforeClose(&context, pStream);
+#if defined(SOLOUD_RACE_REPRO)
+        const ma_aaudio_result_t result = gCloseAAudioStream(pStream);
+        if (deviceStream &&
+            pStream == (ma_AAudioStream *)gDevice.aaudio.pStreamPlayback &&
+            ma_device_get_state(&gDevice) == ma_device_state_started)
+        {
+            soloud_platform_log("race repro: closed playback stream %p during "
+                                "a reroute; keeping it in gDevice for %d ms\n",
+                                pStream, kRaceReproCloseSleepMs);
+            gRaceReproClosedStream.store(pStream);
+            if (kRaceReproCloseSleepMs > 0)
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(kRaceReproCloseSleepMs));
+            gRaceReproClosedStream.store(nullptr);
+        }
+        return result;
+#else
         return gCloseAAudioStream(pStream);
+#endif
     }
 
     // Before engine init, enumeration uses a temporary context. Its streams
@@ -2079,6 +2158,9 @@ namespace SoLoud
                 static AAudioTimestampLatency s_timestampLatency;
                 int64_t framePosition = 0;
                 int64_t timeNanos = 0;
+#if defined(SOLOUD_RACE_REPRO) && defined(MA_HAS_AAUDIO)
+                raceReproCheckStream(gDevice.aaudio.pStreamPlayback);
+#endif
                 int32_t res = s_getTimestamp(gDevice.aaudio.pStreamPlayback, CLOCK_MONOTONIC, &framePosition, &timeNanos);
                 int64_t framesWritten = s_getFramesWritten(gDevice.aaudio.pStreamPlayback);
                 if (res == 0 && framePosition > 0 && timeNanos > 0)
